@@ -1,0 +1,8 @@
+# used for auto-generation of settings get/set code using the Python script in core-components. Lines starting # skipped except if start #! which indicates the function and variable prefix
+! main
+# Following lines are CSV with content SETTING_KEY,variable name,{uint16|uint32|int16|int32|bool|float|str},default. Float decimal places inferred from default (e.g. 0.000 means used %.3f). Do not quote string defaults. For bool defaults use true|false
+FAN_DUR,fan_dur_s,uint16,5,induction fan duration (s)
+WAIT_DUR,wait_dur_s,uint16,30,wait time after induction (s)
+N_SAMPLES,n_samples,uint16,11,number of CO2 samples per measurement
+RD_THR,rd_threshold_pc,float,0.100,relative deviation threshold to accept measurement (%)
+MAX_TRIES,max_tries,uint16,5,max number of measurements above threshold

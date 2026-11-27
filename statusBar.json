@@ -1,0 +1,17 @@
+{
+    "betterStatusBar.commands": [
+        {
+        "id": "DL_CO2_MOB",
+        "label": "$(radio-tower) DL_CO2_MOB",
+        "command": "explorer.exe ms-availablenetworks:;timeout /t 2;netsh wlan connect name=\"DL_CO2_MOB\"",
+        "tooltip": "Connect to DL_CO2_MOB",
+        "color": "orange",
+        "terminal": {
+            "name": "Net",
+            "focus": false,
+            "singleInstance": true,
+            "clear": true
+        }
+        }
+    ]
+}

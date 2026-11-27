@@ -1,0 +1,52 @@
+# *** WIFI ****
+# There may be other entries which can be set to "n" to reduce compiled binary size
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
+CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n
+
+# **** HTTP SERVER ***
+# Default is 512 but Opera and Chrome cause an error reporting that the header is too large when receiving a HTML form POST.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1000
+
+# **** RTC ****
+# Config for external crystal + some settings related to startup and calibration.
+# There seems to be some duplication of concepts with different key names, but these were all taken from generated sdkconfig files!
+CONFIG_RTC_CLK_SRC_EXT_CRYS=y
+CONFIG_ESP_SYSTEM_RTC_EXT_XTAL=y
+# default is 0 in menuconfig UI but there are notes suggesting this is a bad idea. However, using 0 seems fine!
+# CONFIG_ESP_SYSTEM_RTC_EXT_XTAL_BOOTSTRAP_CYCLES=0
+# CONFIG_ESP32_RTC_XTAL_BOOTSTRAP_CYCLES=0  # this is deprecated and replaced by the above
+# default CONFIG_RTC_CLK_CAL_CYCLES is 3000, which is the minimum recommended in the ESP-IDF docs
+CONFIG_RTC_CLK_CAL_CYCLES=3000
+
+# **** Logging - changes to defaults ****
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_LOG_LEVEL=2
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL=2
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
+CONFIG_LOG_MAXIMUM_LEVEL=4
+# Component level control for debugging
+CONFIG_MAIN_LOG_LEVEL=4
+CONFIG_SCD4X_LOG_LEVEL=4
+
+# **** Flash Partition Table (and size) ****
+# first two suppresses what seems to be a harmless LOGW message
+CONFIG_SPI_FLASH_SUPPORT_GD_CHIP=y
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+# automatic size detection on flashing in case using 4M unit
+CONFIG_ESPTOOLPY_HEADER_FLASHSIZE_UPDATE=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# Core KConfig default overrides. Account for the "always on" operation model with short interval core period and logging on a longer timescale
+# CONFIG_CORE_LOOP_PERIOD_SECONDS is ignored
+CONFIG_CORE_RH_MONITOR=n
+# CONFIG_CORE_SELFCHECK_MODULO is ignored
+
+# These prevent the LOG messages appearing on UART0 but it is still possible to flash using UART method via the CDC Serial port provided by the USB port (and to JTAG via it)
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED=y

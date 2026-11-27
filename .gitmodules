@@ -1,0 +1,6 @@
+[submodule "components/scd4x"]
+	path = components/scd4x
+	url = git@github.com:arc12/C6-Prototyper-SCD4x.git
+[submodule "core-components"]
+	path = core-components
+	url = git@github.com:arc12/C6-Prototyper-Components.git

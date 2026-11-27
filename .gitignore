@@ -1,0 +1,6 @@
+build/
+sdkconfig
+sdkconfig.old
+# these are for the results when the add-in queries the device
+partition_table/*
+partitionsFromDevice/*.bin

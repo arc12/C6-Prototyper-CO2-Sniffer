@@ -1,0 +1,12 @@
+# Name, Type, SubType, Offset, Size, Flags
+nvs,data,nvs,,32K,
+phy_init,data,phy,,4K,
+# 'final' firmware requires 0x104f90 bytes, giving about 5% free in 1100k partition
+otadata,data,ota,,8K,
+ota_0,app,ota_0,,1100K,
+ota_1,app,ota_1,,1100K,
+# storage set for 8M module. Make a multiple of 4K. 5764K will fill with 2xOTA and 48k syslog
+storage,data,,,5764K,
+# for testing on 4M board.
+# storage,data,,,1668K,
+syslog,data,,,48K,

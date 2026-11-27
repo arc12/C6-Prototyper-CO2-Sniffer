@@ -1,0 +1,29 @@
+menu "CO2 Sniffer App Config"
+    menu "Identity"
+        config APP_IDENTITY
+            string "Application identity (logger type code)"
+            default "CO2"
+        config APP_DESCRIPTION
+            string "Application description (longer form for home page)"
+            default "Mobile CO2 Sniffer."
+    endmenu
+
+    menu "Main Logging"
+        config MAIN_LOG_LEVEL
+            int "Log level (1=ERR, 2=WARN, 3=INFO, 4=DEBUG). Limited by global LOG_MAXIMUM_LEVEL."
+            default 3
+            range 1 4
+        
+        config FAN_GPIO
+            int "Fan GPIO"
+            default 22
+
+        config LOGGING_INTERVAL_S
+            int "Logging interval (seconds)"
+            default 300
+            range 60 1800
+            help
+                The interval at which to log means over the readings taken at the interval defined as the Core Loop period.
+                This should be a multiple of CORE_LOOP_PERIOD_SECONDS (and there is no validation or coercing)
+    endmenu
+endmenu
