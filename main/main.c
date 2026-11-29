@@ -477,13 +477,13 @@ void app_main(void)
                             snprintf(buff, sizeof(buff), "Correction = %lippm.", corr);
                         ESP_LOGI(TAG, "%s", buff);
                     } else {
-                        snprintf(buff, sizeof(buff), "Forced re-calibration failed: %s.", esp_err_to_name(err));
+                        snprintf(buff, sizeof(buff), "Forced re-calibration failed: %s.\n", esp_err_to_name(err));
                         ESP_LOGE(TAG, "%s", buff);
                     }
                     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                 } else {
                     char buff[32];
-                    snprintf(buff, sizeof(buff), "Unknown command '%c'.", cmd[1]);
+                    snprintf(buff, sizeof(buff), "Unknown command '%c'.\n", cmd[1]);
                     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
 
                 }
