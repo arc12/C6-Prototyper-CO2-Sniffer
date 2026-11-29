@@ -18,12 +18,14 @@
 
 #include "scd4x.h"
 
-// UART Commands are simply short location codes, well within the allocated buffer. Must be at least 2 bytes longer than LOC_CODE_SIZE
+// UART Commands are simply short location codes (or 2 char instructions), well within the allocated buffer. Must be at least 2 bytes longer than LOC_CODE_SIZE
 #define CMD_BUFF_SIZE 16
 char cmd[CMD_BUFF_SIZE];
+bool cmd_pending = false;
 
 extern bool start_ap_server_flag;  // in core
 extern uint16_t cal_warmup_s;  // in scd4x
+extern int8_t scd4x_mode;
 
 static const char* TAG = "Main";
 static QueueHandle_t uart0_queue;
@@ -57,8 +59,6 @@ typedef union {
 
 uint8_t data_unit_size = sizeof(data_unit_t);  // No of bytes written/read per record - may be less than DATA_SLOT_SIZE
 uint8_t data_slot_size = DATA_SLOT_SIZE;  // Unit of increment of address per record.
-
-
 
 // For CSV emitter in HTTP response. This is a callback to format one record (as raw bytes) to one row of csv
 // NB: column order MUST be consistent across heading and data
@@ -203,7 +203,28 @@ const app_settings_source_t main_ass = {
 app_settings_source_t app_settings_sources[APP_SETTINGS_N_COMPONENTS];  // A bit hacky? Use extern in http_server.c to get this.
 uint8_t app_settings_sources_size = APP_SETTINGS_N_COMPONENTS;  // sizeof(app_settings_sources) / sizeof(app_settings_source_t);
 
-void measurement_protocol(char *loc_code){
+// may be used in main or as a callback when long-running things are happening.
+// checks for a pending abort command and returns true if so. Also sends a '.' character to UART0 if with_progress is true and no abort.
+bool check_abort(bool with_progress){
+    bool abort = false;
+    if (cmd_pending) {
+        if ((cmd[0] == '/') & (cmd[1] == 'a')){
+            abort = true;
+            cmd_pending = false;
+        }
+    }
+    if (with_progress) {
+        if (abort) {
+            uart_write_bytes(UART_NUM_0, "|\n", 2);
+        } else {
+            uart_write_bytes(UART_NUM_0, ".", 1);
+        }
+    }
+
+    return abort;
+}
+
+esp_err_t measurement_protocol(char *loc_code){
     loc_code[LOC_CODE_SIZE - 1] = 0;  // forced truncation if required
 
     uart_write_bytes(UART_NUM_0, loc_code, strlen(loc_code));
@@ -216,9 +237,15 @@ void measurement_protocol(char *loc_code){
     gpio_set_level(CONFIG_FAN_GPIO, 1);
     vTaskDelay(1000 * fan_dur_s / portTICK_PERIOD_MS);
     gpio_set_level(CONFIG_FAN_GPIO, 0);
-    snprintf(buff, sizeof(buff), "; wait (%us)\n", wait_dur_s);
+    snprintf(buff, sizeof(buff), "; wait (%us)", wait_dur_s);
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
-    vTaskDelay(1000 * wait_dur_s / portTICK_PERIOD_MS);
+    for (uint16_t i=0; i<wait_dur_s; i++){
+        if (check_abort(true)) {
+            ESP_LOGI(TAG, "Abort request handled during measurement_protocol() wait period.");
+            return ESP_ERR_NOT_FINISHED;
+        }
+        vTaskDelay(1000 / portTICK_PERIOD_MS);
+    }
 
     time_t now;
     data_unit_t record;
@@ -228,7 +255,7 @@ void measurement_protocol(char *loc_code){
 
     while (ix < max_tries){
         // announce a try
-        uart_write_bytes(UART_NUM_0, "> ", 2);
+        uart_write_bytes(UART_NUM_0, "\n>", 2);
 
         time(&now);
         record.timestamp = (uint32_t) now;
@@ -240,8 +267,14 @@ void measurement_protocol(char *loc_code){
             // TODO FIX this - currently format_record copies the bytes into another struct before formatting (fine for extract from Flash) but inelegant for current case
             size_t index = format_record((uint8_t *)(&record), buff, sizeof(buff), false);
             uart_write_bytes(UART_NUM_0, buff, index);
+        } else if (err == ESP_ERR_NOT_FINISHED) {  // user-requested abort in read-multiple
+            ESP_LOGI(TAG, "Abort request handled during measurement_protocol() measurements.");
+            return err;
         } else {
-            //  write  error msg to UART
+            // write  error msg to UART and exit measurement_protocol()
+            snprintf(buff, sizeof(buff), "%s\n", esp_err_to_name(err));
+            uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+            return err;
         }
 
         app_logger_store();
@@ -258,92 +291,41 @@ void measurement_protocol(char *loc_code){
     }
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
 
+    return ESP_OK;  // even if did not converge
+
 }
 
-
-/* static void uart_event_task(void *pvParameters)
+// UART events are picked up from a queue, driven by UART interrupts.
+// Commands are stored in the cmd buffer and cmd_pending set; this is picked up and used in the main loop or in callbacks set on long-running measurement or FRC
+static void uart_event_task(void *pvParameters)
 {
     uart_event_t event;
-    size_t buffered_size;
-    uint8_t* dtmp = (uint8_t*) malloc(RD_BUF_SIZE);
-    assert(dtmp);
     for (;;) {
         //Waiting for UART event.
         if (xQueueReceive(uart0_queue, (void *)&event, (TickType_t)portMAX_DELAY)) {
-            bzero(dtmp, RD_BUF_SIZE);
-            ESP_LOGI(TAG, "uart[%d] event:", EX_UART_NUM);
-            switch (event.type) {
-            //Event of UART receiving data
-            //We'd better handler data event fast, there would be much more data events than other types of events. If we take too much time on data event, the queue might be full.
-            case UART_DATA:
-                ESP_LOGI(TAG, "[UART DATA]: %d", event.size);
-                uart_read_bytes(EX_UART_NUM, dtmp, event.size, portMAX_DELAY);
-                ESP_LOGI(TAG, "[DATA EVT]:");
-                uart_write_bytes(EX_UART_NUM, (const char*) dtmp, event.size);
-                break;
-            //Event of HW FIFO overflow detected
-            case UART_FIFO_OVF:
-                ESP_LOGI(TAG, "hw fifo overflow");
-                // If fifo overflow happened, you should consider adding flow control for your application.
-                // The ISR has already reset the rx FIFO,
-                // As an example, we directly flush the rx buffer here in order to read more data.
-                uart_flush_input(EX_UART_NUM);
-                xQueueReset(uart0_queue);
-                break;
-            //Event of UART ring buffer full
-            case UART_BUFFER_FULL:
-                ESP_LOGI(TAG, "ring buffer full");
-                // If buffer full happened, you should consider increasing your buffer size
-                // As an example, we directly flush the rx buffer here in order to read more data.
-                uart_flush_input(EX_UART_NUM);
-                xQueueReset(uart0_queue);
-                break;
-            //Event of UART RX break detected
-            case UART_BREAK:
-                ESP_LOGI(TAG, "uart rx break");
-                break;
-            //Event of UART parity check error
-            case UART_PARITY_ERR:
-                ESP_LOGI(TAG, "uart parity error");
-                break;
-            //Event of UART frame error
-            case UART_FRAME_ERR:
-                ESP_LOGI(TAG, "uart frame error");
-                break;
-            //UART_PATTERN_DET
-            case UART_PATTERN_DET:
-                uart_get_buffered_data_len(EX_UART_NUM, &buffered_size);
-                int pos = uart_pattern_pop_pos(EX_UART_NUM);
-                ESP_LOGI(TAG, "[UART PATTERN DETECTED] pos: %d, buffered size: %d", pos, buffered_size);
-                if (pos == -1) {
-                    // There used to be a UART_PATTERN_DET event, but the pattern position queue is full so that it can not
-                    // record the position. We should set a larger queue size.
-                    // As an example, we directly flush the rx buffer here.
-                    uart_flush_input(EX_UART_NUM);
-                } else {
-                    uart_read_bytes(EX_UART_NUM, dtmp, pos, 100 / portTICK_PERIOD_MS);
-                    uint8_t pat[PATTERN_CHR_NUM + 1];
-                    memset(pat, 0, sizeof(pat));
-                    uart_read_bytes(EX_UART_NUM, pat, PATTERN_CHR_NUM, 100 / portTICK_PERIOD_MS);
-                    ESP_LOGI(TAG, "read data: %s", dtmp);
-                    ESP_LOGI(TAG, "read pat : %s", pat);
+            bzero(cmd, CMD_BUFF_SIZE);
+            ESP_LOGD(TAG, "uart event type: %d, size:%d", event.type, event.size);
+            if (event.type == UART_DATA) {  // Event of UART receiving data
+                int len_rx = uart_read_bytes(UART_NUM_0, cmd, event.size, portMAX_DELAY);
+                // squash any end-of-line chars
+                while (len_rx > 0) {
+                    if (cmd[len_rx] == '\n') {
+                        cmd[len_rx] = 0;
+                        len_rx--;
+                    } else if (cmd[len_rx] == '\r') {
+                        cmd[len_rx] = 0;
+                        len_rx--;
+                    } else {
+                        break;
+                    }
                 }
-                break;
-            //Others
-            default:
-                ESP_LOGI(TAG, "uart event type: %d", event.type);
-                break;
+                cmd_pending = (len_rx > 0);
+                if (cmd_pending) ESP_LOGD(TAG, "[UART DATA]: %s", cmd);
             }
         }
     }
-    free(dtmp);
-    dtmp = NULL;
-    vTaskDelete(NULL);
+    vTaskDelete(NULL);  // ?????? was in espressif example, but we never get here !!
 }
-*/
-
-
-
 
 void app_main(void)
 {
@@ -363,14 +345,11 @@ void app_main(void)
     main_load_settings();
 
     init_data_logger(data_unit_size, data_slot_size);
-    // http_server_attach_data_interface(format_record, time_of_record, live_reading);  
 
     // Configurable settings (via web server). Ordering here -> UI order.
     app_settings_sources[0] = core_ass;
     app_settings_sources[1] = main_ass;
     app_settings_sources[2] = scd4x_ass;
-
-    scd4x_init_continuous(false);  // high performance mode
 
     app_logger_store();
 
@@ -385,12 +364,14 @@ void app_main(void)
         .rx_flow_ctrl_thresh = 0,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    esp_err_t err = uart_driver_install(UART_NUM_0, 130, 0, 0, NULL, 0);  // RX ring buffer must be larger than HW (which is 128 for HP Core UARTs)
+    esp_err_t err = uart_driver_install(UART_NUM_0, 130, 0, 5, &uart0_queue, 0);  // RX ring buffer must be larger than HW (which is 128 for HP Core UARTs)
     if (err == ESP_OK) err = uart_param_config(UART_NUM_0, &uart_config);
     uart_initialised = (err == ESP_OK);
     if (uart_initialised){
         strcpy(cmd, "Ready!\n");
         uart_write_bytes(UART_NUM_0, cmd, strlen(cmd));
+        //Create a task to handler UART event from ISR
+        xTaskCreate(uart_event_task, "uart_event_task", 3072, NULL, 12, NULL);
     } else {
         ESP_LOGE(TAG, "Uart init %s", esp_err_to_name(err));
         app_logger_store();
@@ -435,7 +416,6 @@ void app_main(void)
         // AP start if GPIO interrupt recorded and wait until webserver exit/inactivity before resuming normal looping
         if (start_ap_server_flag) {
             begin_ap_server();
-            // if (ws_start_callback != NULL) ws_start_callback();
             gpio_set_level(GPIO_ACTIVE_LED, 1);
             ESP_LOGI(TAG, "Checking for SoftAP/WS inactivity.");
             while (true){
@@ -443,7 +423,6 @@ void app_main(void)
                 bool timeout = (now - ap_last_event_time) > CONFIG_CORE_AP_ACTIVITY_TIMEOUT_SECONDS;
                 if (timeout || (ap_last_event_code == 'D') || (ap_last_event_code == 'Q') || (ap_last_event_code == 'S')){
                     char reason = (timeout)?'T':ap_last_event_code;
-                    // if (ws_stop_callback != NULL) ws_stop_callback();
                     ESP_LOGI(TAG, "Webserver inactivity/quit (%c).", reason);
                     if (ap_last_event_code == 'S') {
                         ESP_LOGI(TAG, "User action => entering sleep without timer wakeup.");
@@ -463,60 +442,61 @@ void app_main(void)
         }
         start_ap_server_flag = false;
         gpio_set_level(GPIO_ACTIVE_LED, 0);
+
+        // put this as a lazy-load after the WS so that wake into WS is more prompt (this has substantial delay built-in). Should only run 1x per wake.
+        if (scd4x_mode <= 0){
+            scd4x_init_continuous(false);  // high performance mode
+            scd4x_set_abort_callback(check_abort);
+        }
         
         // listen for Serial (via BT in practice) to initiate a measurement protocol.
         // TODO convert this to use an event queue, and use this to interrupt exec of measurement_protocol() running as a separate task???? OR have evt queue task set flags used in this and scd4x_read_multiple()
-        if (uart_initialised) {
-            // Read data from the UART
-            int len_rx = uart_read_bytes(UART_NUM_0, cmd, LOC_CODE_SIZE + 2, 500 / portTICK_PERIOD_MS);
-            // squash any end-of-line chars
-            while (len_rx > 0) {
-                if (cmd[len_rx] == '\n') {
-                    len_rx--;
-                } else if (cmd[len_rx] == '\r') {
-                    len_rx--;
-                } else {
-                    break;
-                }
-            }
-            if (len_rx > 0) {
-                cmd[len_rx] = 0;  // measurement_protocol() also applies forced truncation to the size of the destination logger record
-                ESP_LOGD(TAG, "UART RX: %s", cmd);
+        // if (uart_initialised) {
+        // Read data from the UART
+        // int len_rx = uart_read_bytes(UART_NUM_0, cmd, LOC_CODE_SIZE + 2, 500 / portTICK_PERIOD_MS);
+        // if (len_rx > 0) {
+        //     cmd[len_rx] = 0;  // measurement_protocol() also applies forced truncation to the size of the destination logger record
+        if (cmd_pending){
+            ESP_LOGD(TAG, "Process cmd: %s", cmd);
 
-                // special commands start with '/' + 's' to put device to sleep, 'c' for forced recalibration.
-                if ((len_rx == 2) & (cmd[0] == '/')) {
-                    if (cmd[1] == 's'){
-                        ESP_LOGI(TAG, "Received 'sleep' command.");
-                        app_logger_store();
-                        vTaskDelay(2);
-                        esp_deep_sleep_start();
-                    } else if (cmd[1] == 'c') {
-                        ESP_LOGI(TAG, "Received forced re-cal command.");
-                        char buff[64];
-                        snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s);
-                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
-                        int32_t corr;
-                        err = scd4x_perform_frc(&corr);
-                        if (err == ESP_OK) {
-                             snprintf(buff, sizeof(buff), "Correction = %lippm.", corr);
-                            ESP_LOGI(TAG, "%s", buff);
-                        } else {
-                            snprintf(buff, sizeof(buff), "Forced re-calibration failed: %s.", esp_err_to_name(err));
-                            ESP_LOGE(TAG, "%s", buff);
-                        }
-                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+            // special commands start with '/' + 's' to put device to sleep, 'c' for forced recalibration.
+            if (cmd[0] == '/') {
+                if (cmd[1] == 's'){
+                    ESP_LOGI(TAG, "Received 'sleep' command.");
+                    app_logger_store();
+                    vTaskDelay(2);
+                    esp_deep_sleep_start();
+                } else if (cmd[1] == 'c') {
+                    ESP_LOGI(TAG, "Received forced re-cal command.");
+                    char buff[64];
+                    snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s);
+                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                    int32_t corr;
+                    err = scd4x_perform_frc(&corr);
+                    if (err == ESP_OK) {
+                            snprintf(buff, sizeof(buff), "Correction = %lippm.", corr);
+                        ESP_LOGI(TAG, "%s", buff);
+                    } else {
+                        snprintf(buff, sizeof(buff), "Forced re-calibration failed: %s.", esp_err_to_name(err));
+                        ESP_LOGE(TAG, "%s", buff);
                     }
-                }
-                
-                measurement_protocol(cmd);
-                uart_flush_input(UART_NUM_0);  // tail end of over-long input or input made during working should be binned.
+                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                } else {
+                    char buff[32];
+                    snprintf(buff, sizeof(buff), "Unknown command '%c'.", cmd[1]);
+                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
 
-                do_selfcheck = true;
+                }
+            } else {                
+                measurement_protocol(cmd);
             }
-            
-        } else {
-            vTaskDelay(200 / portTICK_PERIOD_MS);
+            uart_flush_input(UART_NUM_0);  // tail end of over-long input or input made during working should be binned.
+
+            do_selfcheck = true;
+            cmd_pending = false;
         }
+
+        vTaskDelay(200 / portTICK_PERIOD_MS);
 
     }
 
