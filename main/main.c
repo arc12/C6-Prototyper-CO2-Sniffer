@@ -14,12 +14,15 @@
 #include "ap_server.h"
 #include "data_logger.h"
 #include "app_logger.h"
+#include "sys_logger.h"
 
 #include "scd4x.h"
 
 static const char* TAG = "Main";
 
 extern bool start_ap_server_flag;  // in core
+
+extern uint16_t cal_warmup_s;  // in scd4x
 
 // Settings local variables.
 uint16_t fan_dur_s;  // induction fan duration (s)
@@ -223,18 +226,17 @@ void measurement_protocol(char *loc_code){
     while (ix < max_tries){
         // announce a try
         uart_write_bytes(UART_NUM_0, "> ", 2);
-        strcpy(buff, "> ");  
-        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
 
         time(&now);
         record.timestamp = (uint32_t) now;
         record.ix = ix;
-
+        ESP_LOGD(TAG, "Measurement iteration #%u", ix);
         esp_err_t err = scd4x_read_multiple(n_samples, &record.co2_min, &record.co2_mean, &record.co2_max, &record.co2_rd_pc, &record.temp);
         if (err == ESP_OK){
             err = write_record(&record);
             // TODO FIX this - currently format_record copies the bytes into another struct before formatting (fine for extract from Flash) but inelegant for current case
-            format_record((uint8_t *)(&record), buff, sizeof(buff), false);
+            size_t index = format_record((uint8_t *)(&record), buff, sizeof(buff), false);
+            buff[index] = '\n';
             uart_write_bytes(UART_NUM_0, buff, strlen(buff));
         } else {
             //  write  error msg to UART
@@ -248,9 +250,9 @@ void measurement_protocol(char *loc_code){
     }
 
     if (ix == max_tries) {
-        snprintf(buff, sizeof(buff), "Failed to meet convergence threshold (RD = %.3f vs %.3f).\n", record.co2_rd_pc, rd_threshold_pc);
+        snprintf(buff, sizeof(buff), "Failed to meet convergence threshold (RD/%% = %.3f vs %.3f).\n", record.co2_rd_pc, rd_threshold_pc);
     } else {
-        snprintf(buff, sizeof(buff), "Converged (RD = %.3f).\n", record.co2_rd_pc);
+        snprintf(buff, sizeof(buff), "Converged (RD = %.3f%%).\n", record.co2_rd_pc);
     }
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
 
@@ -324,7 +326,7 @@ void app_main(void)
         
         // self-check Vin
         #if defined CONFIG_CORE_VIN_MONITOR
-        if (do_selfcheck){
+        if (do_selfcheck){  // on first run and after each measurement
             ESP_LOGD(TAG, "Self-checking");
             char msgbuff[100] = "";
             float v_in;
@@ -341,7 +343,7 @@ void app_main(void)
             app_logger_store();
             do_selfcheck = false;
 
-            // TODO log to syslog ?
+            write_syslog_float_float(now, SYSLOG_RTYPE_SELFCHECK, v_in, 0.0);
         }
         #endif
 
@@ -378,6 +380,7 @@ void app_main(void)
         gpio_set_level(GPIO_ACTIVE_LED, 0);
         
         // listen for Serial (via BT in practice) to initiate a measurement protocol.
+        // TODO convert this to use an event queue, and use this to interrupt exec of measurement_protocol() running as a separate task???? OR have evt queue task set flags used in this and scd4x_read_multiple()
         if (uart_initialised) {
             // Read data from the UART
             int len_rx = uart_read_bytes(UART_NUM_0, cmd, LOC_CODE_SIZE + 2, 500 / portTICK_PERIOD_MS);
@@ -395,17 +398,33 @@ void app_main(void)
                 cmd[len_rx] = 0;  // measurement_protocol() also applies forced truncation to the size of the destination logger record
                 ESP_LOGD(TAG, "UART RX: %s", cmd);
 
-                // special command '*' to put device to sleep.
-                if ((len_rx == 1) & (cmd[0] == '*')) {
-                    ESP_LOGI(TAG, "Received 'sleep' command.");
-                    app_logger_store();
-                    vTaskDelay(2);
-                    esp_deep_sleep_start();
+                // special commands start with '/' + 's' to put device to sleep, 'c' for forced recalibration.
+                if ((len_rx == 2) & (cmd[0] == '/')) {
+                    if (cmd[1] == 's'){
+                        ESP_LOGI(TAG, "Received 'sleep' command.");
+                        app_logger_store();
+                        vTaskDelay(2);
+                        esp_deep_sleep_start();
+                    } else if (cmd[1] == 'c') {
+                        ESP_LOGI(TAG, "Received forced re-cal command.");
+                        char buff[64];
+                        snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s);
+                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                        int32_t corr;
+                        err = scd4x_perform_frc(&corr);
+                        if (err == ESP_OK) {
+                             snprintf(buff, sizeof(buff), "Correction = %lippm.", corr);
+                            ESP_LOGI(TAG, "%s", buff);
+                        } else {
+                            snprintf(buff, sizeof(buff), "Forced re-calibration failed: %s.", esp_err_to_name(err));
+                            ESP_LOGE(TAG, "%s", buff);
+                        }
+                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                    }
                 }
                 
                 measurement_protocol(cmd);
                 uart_flush_input(UART_NUM_0);  // tail end of over-long input or input made during working should be binned.
-
 
                 do_selfcheck = true;
             }
