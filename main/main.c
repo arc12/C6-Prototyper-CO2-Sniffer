@@ -60,6 +60,35 @@ typedef union {
 uint8_t data_unit_size = sizeof(data_unit_t);  // No of bytes written/read per record - may be less than DATA_SLOT_SIZE
 uint8_t data_slot_size = DATA_SLOT_SIZE;  // Unit of increment of address per record.
 
+// For local use, accepting the record in structured form is more convenient. Does not support return of heading as format_record()
+size_t format_record_structured(data_unit_t structured_record, char* formatted, size_t buff_size, bool as_csv){
+    size_t str_len;
+
+    // take account of possible missing values - signalled by -MAX_FLT - (and apply dp formatting)
+    char s_co2_min[8];
+    char s_co2_mean[10];
+    char s_co2_max[8];
+    char s_co2_rd_pc[8];
+    char s_temp[8];
+    const char* missing_val = (as_csv)?"":"?";  // "" for missing data if CSV else "?"
+    int16_to_string_guarded(s_co2_min, 8, structured_record.co2_min, "%u", missing_val);
+    float_to_string_guarded(s_co2_mean, 8, structured_record.co2_mean, "%.1f", missing_val);
+    int16_to_string_guarded(s_co2_max, 8, structured_record.co2_max, "%u", missing_val);
+    float_to_string_guarded(s_co2_rd_pc, 8, structured_record.co2_rd_pc, "%.1f", missing_val);
+    float_to_string_guarded(s_temp, 8, structured_record.temp, "%.3f", missing_val);
+    
+    if (as_csv){
+        str_len = snprintf(formatted, buff_size, "%lu,%u,%s,%s,%s,%s,%s,%s\n", structured_record.timestamp, structured_record.ix,
+                s_co2_min, s_co2_mean, s_co2_max, s_co2_rd_pc, s_temp, structured_record.loc_code);
+    } else {
+        // Version for user-facing format of one record from datalog
+        str_len = snprintf(formatted, buff_size, "@%s: Timestamp=%lu, ix=%u, CO2/ppm: min=%s, mean=%s, max=%s, CO2 RD=%s%%, T=%sC\n",
+            structured_record.loc_code, structured_record.timestamp, structured_record.ix, s_co2_min, s_co2_mean, s_co2_max, s_co2_rd_pc, s_temp);
+    }
+
+    return str_len;
+}
+
 // For CSV emitter in HTTP response. This is a callback to format one record (as raw bytes) to one row of csv
 // NB: column order MUST be consistent across heading and data
 size_t format_record(uint8_t bytes[], char* formatted, size_t buff_size, bool as_csv){
@@ -70,28 +99,7 @@ size_t format_record(uint8_t bytes[], char* formatted, size_t buff_size, bool as
     } else {
         data_unit record;
         memcpy(&record.raw_rep, bytes, data_unit_size);
-        
-        // take account of possible missing values - signalled by -MAX_FLT - (and apply dp formatting)
-        char s_co2_min[8];
-        char s_co2_mean[10];
-        char s_co2_max[8];
-        char s_co2_rd_pc[8];
-        char s_temp[8];
-        const char* missing_val = (as_csv)?"":"?";  // "" for missing data if CSV else "?"
-        int16_to_string_guarded(s_co2_min, 8, record.struct_rep.co2_min, "%u", missing_val);
-        float_to_string_guarded(s_co2_mean, 8, record.struct_rep.co2_mean, "%.1f", missing_val);
-        int16_to_string_guarded(s_co2_max, 8, record.struct_rep.co2_max, "%u", missing_val);
-        float_to_string_guarded(s_co2_rd_pc, 8, record.struct_rep.co2_rd_pc, "%.1f", missing_val);
-        float_to_string_guarded(s_temp, 8, record.struct_rep.temp, "%.3f", missing_val);
-        
-        if (as_csv){
-            str_len = snprintf(formatted, buff_size, "%lu,%u,%s,%s,%s,%s,%s,%s\n", record.struct_rep.timestamp, record.struct_rep.ix,
-                 s_co2_min, s_co2_mean, s_co2_max, s_co2_rd_pc, s_temp, record.struct_rep.loc_code);
-        } else {
-            // Version for user-facing format of one record from datalog
-            str_len = snprintf(formatted, buff_size, "@%s: Timestamp=%lu, ix=%u, CO2/ppm: min=%s, mean=%s, max=%s, CO2 RD=%s%%, T=%sC\n",
-                record.struct_rep.loc_code, record.struct_rep.timestamp, record.struct_rep.ix, s_co2_min, s_co2_mean, s_co2_max, s_co2_rd_pc, s_temp);
-        }
+        str_len = format_record_structured(record.struct_rep, formatted, buff_size, as_csv);
     }
     return (str_len + 1 < buff_size)?str_len:buff_size;
 }
@@ -205,6 +213,7 @@ uint8_t app_settings_sources_size = APP_SETTINGS_N_COMPONENTS;  // sizeof(app_se
 
 // may be used in main or as a callback when long-running things are happening.
 // checks for a pending abort command and returns true if so. Also sends a '.' character to UART0 if with_progress is true and no abort.
+// Also detects WS button interrupt via start_ap_server_flag
 bool check_abort(bool with_progress){
     bool abort = false;
     if (cmd_pending) {
@@ -212,6 +221,8 @@ bool check_abort(bool with_progress){
             abort = true;
             cmd_pending = false;
         }
+    } else if (start_ap_server_flag) {
+        abort = true;
     }
     if (with_progress) {
         if (abort) {
@@ -234,6 +245,7 @@ esp_err_t measurement_protocol(char *loc_code){
     // Fan and wait
     snprintf(buff, sizeof(buff), ": fan (%us)", fan_dur_s);
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+    // TODO find out why fan GPIO not changing
     gpio_set_level(CONFIG_FAN_GPIO, 1);
     vTaskDelay(1000 * fan_dur_s / portTICK_PERIOD_MS);
     gpio_set_level(CONFIG_FAN_GPIO, 0);
@@ -264,8 +276,9 @@ esp_err_t measurement_protocol(char *loc_code){
         esp_err_t err = scd4x_read_multiple(n_samples, &record.co2_min, &record.co2_mean, &record.co2_max, &record.co2_rd_pc, &record.temp);
         if (err == ESP_OK){
             err = write_record(&record);
-            // TODO FIX this - currently format_record copies the bytes into another struct before formatting (fine for extract from Flash) but inelegant for current case
-            size_t index = format_record((uint8_t *)(&record), buff, sizeof(buff), false);
+            // format_record copies the bytes into another struct before formatting (fine for extract from Flash) but inelegant for current case
+            // size_t index = format_record((uint8_t *)(&record), buff, sizeof(buff), false);
+            size_t index = format_record_structured(record, buff, sizeof(buff), false);
             uart_write_bytes(UART_NUM_0, buff, index);
         } else if (err == ESP_ERR_NOT_FINISHED) {  // user-requested abort in read-multiple
             ESP_LOGI(TAG, "Abort request handled during measurement_protocol() measurements.");
@@ -377,6 +390,11 @@ void app_main(void)
         app_logger_store();
     }
 
+    // This has substantial delay built-in so makes the WS start slow on POR, which is annoying... but it must be done before WS otherwise "live" readings fail.
+    if (scd4x_mode <= 0){
+        scd4x_init_continuous(false);  // high performance mode
+        scd4x_set_abort_callback(check_abort);
+    }
     // first param is usually the do-work callback, but this is all done below. Others are needed by WS-driven UI.
     core_set_data_callbacks(NULL, format_record, time_of_record, live_reading);
     
@@ -442,24 +460,11 @@ void app_main(void)
         }
         start_ap_server_flag = false;
         gpio_set_level(GPIO_ACTIVE_LED, 0);
-
-        // put this as a lazy-load after the WS so that wake into WS is more prompt (this has substantial delay built-in). Should only run 1x per wake.
-        if (scd4x_mode <= 0){
-            scd4x_init_continuous(false);  // high performance mode
-            scd4x_set_abort_callback(check_abort);
-        }
         
-        // listen for Serial (via BT in practice) to initiate a measurement protocol.
-        // TODO convert this to use an event queue, and use this to interrupt exec of measurement_protocol() running as a separate task???? OR have evt queue task set flags used in this and scd4x_read_multiple()
-        // if (uart_initialised) {
-        // Read data from the UART
-        // int len_rx = uart_read_bytes(UART_NUM_0, cmd, LOC_CODE_SIZE + 2, 500 / portTICK_PERIOD_MS);
-        // if (len_rx > 0) {
-        //     cmd[len_rx] = 0;  // measurement_protocol() also applies forced truncation to the size of the destination logger record
+        // check the stashed command from the event queue UART listener
         if (cmd_pending){
             ESP_LOGD(TAG, "Process cmd: %s", cmd);
-
-            // special commands start with '/' + 's' to put device to sleep, 'c' for forced recalibration.
+            // special commands start with '/' + 's' to put device to sleep, 'c' for forced recalibration. There is also /a for abort of some actions, but this is handled differently.
             if (cmd[0] == '/') {
                 if (cmd[1] == 's'){
                     ESP_LOGI(TAG, "Received 'sleep' command.");
@@ -490,6 +495,9 @@ void app_main(void)
             } else {                
                 measurement_protocol(cmd);
             }
+            
+            app_logger_store();
+            
             uart_flush_input(UART_NUM_0);  // tail end of over-long input or input made during working should be binned.
 
             do_selfcheck = true;
