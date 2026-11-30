@@ -221,7 +221,8 @@ bool check_abort(bool with_progress){
             abort = true;
             cmd_pending = false;
         }
-    } else if (start_ap_server_flag) {
+    }
+    if (start_ap_server_flag) {
         abort = true;
     }
     if (with_progress) {
@@ -245,7 +246,6 @@ esp_err_t measurement_protocol(char *loc_code){
     // Fan and wait
     snprintf(buff, sizeof(buff), ": fan (%us)", fan_dur_s);
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
-    // TODO find out why fan GPIO not changing
     gpio_set_level(CONFIG_FAN_GPIO, 1);
     vTaskDelay(1000 * fan_dur_s / portTICK_PERIOD_MS);
     gpio_set_level(CONFIG_FAN_GPIO, 0);
@@ -319,7 +319,7 @@ static void uart_event_task(void *pvParameters)
             bzero(cmd, CMD_BUFF_SIZE);
             ESP_LOGD(TAG, "uart event type: %d, size:%d", event.type, event.size);
             if (event.type == UART_DATA) {  // Event of UART receiving data
-                int len_rx = uart_read_bytes(UART_NUM_0, cmd, event.size, portMAX_DELAY);
+                int len_rx = uart_read_bytes(UART_NUM_0, cmd, MIN(event.size, CMD_BUFF_SIZE-1), portMAX_DELAY);  // tolerate over-long input
                 // squash any end-of-line chars
                 while (len_rx > 0) {
                     if (cmd[len_rx] == '\n') {
@@ -335,6 +335,7 @@ static void uart_event_task(void *pvParameters)
                 cmd_pending = (len_rx > 0);
                 if (cmd_pending) ESP_LOGD(TAG, "[UART DATA]: %s", cmd);
             }
+            if (event.size >= CMD_BUFF_SIZE) uart_flush_input(UART_NUM_0);  // loose any over-size input
         }
     }
     vTaskDelete(NULL);  // ?????? was in espressif example, but we never get here !!
@@ -352,9 +353,20 @@ void app_main(void)
 
     core_ao_init();  // always on
 
-    gpio_set_direction(CONFIG_FAN_GPIO, GPIO_MODE_OUTPUT);
+    // gpio_set_direction(CONFIG_FAN_GPIO, GPIO_MODE_OUTPUT);  // doesn't work
+    gpio_config_t io_conf = {
+        .intr_type = GPIO_INTR_DISABLE,
+        .mode = GPIO_MODE_OUTPUT,
+        .pin_bit_mask = (1ULL << CONFIG_FAN_GPIO),
+        .pull_down_en = 0,
+        .pull_up_en = 0};
+    gpio_config(&io_conf);
     gpio_set_level(CONFIG_FAN_GPIO, 0);
     
+    // #if CONFIG_MAIN_LOG_LEVEL == 4
+    // gpio_dump_io_configuration(stdout, (1ULL << 15) | (1ULL << CONFIG_FAN_GPIO));
+    // #endif
+
     main_load_settings();
 
     init_data_logger(data_unit_size, data_slot_size);
@@ -391,10 +403,9 @@ void app_main(void)
     }
 
     // This has substantial delay built-in so makes the WS start slow on POR, which is annoying... but it must be done before WS otherwise "live" readings fail.
-    if (scd4x_mode <= 0){
-        scd4x_init_continuous(false);  // high performance mode
-        scd4x_set_abort_callback(check_abort);
-    }
+    scd4x_init_continuous(false);  // high performance mode
+    scd4x_set_abort_callback(check_abort);
+
     // first param is usually the do-work callback, but this is all done below. Others are needed by WS-driven UI.
     core_set_data_callbacks(NULL, format_record, time_of_record, live_reading);
     
@@ -498,8 +509,6 @@ void app_main(void)
             
             app_logger_store();
             
-            uart_flush_input(UART_NUM_0);  // tail end of over-long input or input made during working should be binned.
-
             do_selfcheck = true;
             cmd_pending = false;
         }

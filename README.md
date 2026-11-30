@@ -1,5 +1,5 @@
 # CO2 Sniffer
-A mobile/hand-held device based on the same logging framework as other "C6 Prototyper" devices but intended to be under manual control via BT Serial from a phone. Messages comprise short (up to 12 character) location codes which trigger a measurement protocol (see below), with the results being reported to the BT Serial and data logged to the Flash as normal.
+A mobile/hand-held device based on the same logging framework as other "C6 Prototyper" devices but intended to be under manual control via BT Serial from a phone. Messages comprise short (up to 10 characters) location codes which trigger a measurement protocol (see below), with the results being reported to the BT Serial and data logged to the Flash as normal.
 
 The SCD4x CO2 sensor is intended to be within the end region of a long hollow "wand" of overflow/waste pipe with a small fan to draw in air.
 
