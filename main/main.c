@@ -322,14 +322,25 @@ static void uart_event_task(void *pvParameters)
                 int len_rx = uart_read_bytes(UART_NUM_0, cmd, MIN(event.size, CMD_BUFF_SIZE-1), portMAX_DELAY);  // tolerate over-long input
                 // squash any end-of-line chars
                 while (len_rx > 0) {
-                    if (cmd[len_rx] == '\n') {
-                        cmd[len_rx] = 0;
+                    if (cmd[len_rx - 1] == '\n') {
+                        cmd[len_rx - 1] = 0;
                         len_rx--;
-                    } else if (cmd[len_rx] == '\r') {
-                        cmd[len_rx] = 0;
+                    } else if (cmd[len_rx - 1] == '\r') {
+                        cmd[len_rx - 1] = 0;
                         len_rx--;
                     } else {
                         break;
+                    }
+                }
+                // If the BT05 BLE/Serial module is being used and is disconnected during a measuring operation, the text which is sent to the UART to show progress/results
+                // causes the module to respond ERROR. Trigger an abort if there is work going on (cmd_pending remains true until measurement has exited) else suppress.
+                if (strcmp(cmd, "ERROR") == 0) {
+                    if (cmd_pending) {
+                        strcpy(cmd, "/a");
+                        len_rx = 2;
+                        ESP_LOGI(TAG, "BT disconnect inferred - inject abort command.");
+                    } else {
+                        len_rx = 0;
                     }
                 }
                 cmd_pending = (len_rx > 0);
