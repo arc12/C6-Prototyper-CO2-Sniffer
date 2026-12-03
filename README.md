@@ -22,8 +22,29 @@ Since the logging framework intended for cyclic/automated running has been co-op
 - "live" readings from the web-server interface do not apply the measurement protocol, simply taking a single reading from the SCD4x.
 
 ## Battery Life
-SCD4x in continuous operation in "high precision" mode (5s reading) requires 15mA.  
-ESP32-C6 without WiFi needs about 25mA?  
+SCD4x in continuous operation in "high precision" mode (5s reading) requires 15mA (mean).  
 Fan needs ~100mA intermittant.
 
 => something over 2 days operation time (longer use time if put to sleep between activity).
+
+### PPK2 Measurements
+HM-11 is connected in all cases.
+**SCD4x running (5s period), HM-11 asleep, ESP32 running**  
+Mean 31mA, steady with BLE advertising spikes
+
+**SCD4x running (5s period), no BT connection (but HM-11 awake), ESP32 running, no WS:**  
+Mean 51mA; SCD4x measuring 86mA; baseline ESP32 39mA.
+
+**+WS running**  
+Mean 109mA; baseline ESP32 97mA
+
+**Put to sleep**  
+Sleep command over BT puts ESP32 to sleep (and SCD4x to standby) but leaves HM-11 active: mean 9.5mA.
+Disconnect BT then => mean 323uA.
+
+**Sampling - Full Cycle**  
+See "PPK2 Sampling.png". Starts off with HM-11 asleep - two lone advertising peaks followed by a series of close peaks arising from the connection being established then step up in current once the HM-11 is "up".
+
+A couple of SCD4x measurements occur before I initiated a cycle and the fan kicks in giving a total current of ~125mA. An SCD4x measurement overlaps giving peak current of 237mA but the average during the overlap is only 170mA.
+
+The 30s wait period includes 7x SCD4x measurement bursts and these are followed by bursts with "low grass" as I2C requests are made to get the data ready status, with a final few spikes from the last data read from the SCD4x before the ESP32 returns to waiting, while the SCD4x continues in periodic mode.

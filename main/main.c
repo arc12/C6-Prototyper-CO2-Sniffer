@@ -18,6 +18,17 @@
 
 #include "scd4x.h"
 
+// Bluetooth control!
+// Although it would have been possible to use the ESP32 radio, this was not done because: a) I like to be able to use wired UART for dev/test; b) effort!
+// What kind of BT/Serial interface?
+// HM-11 with firmware v709+ is the preferred (and default) adapter, with its auto-sleep feature configured (AT+PWRM0) otherwise the module will consume ~8.5mA even when ESP32 asleep.
+// Auto-sleep still allows connection and the device will sleep on disconnect.
+// Sleep curent depends on the advertising interval. Default ADVI0 = 100ms interval => 0.5mA. Use AT+ADVI5 = 600ms interval => 120uA. The price is connection delay.
+// Additional HM-11 setup: AT+TYPE3 (means PIN requred but phone Serial Bluetooth Terminal will be able to connect OK); AT+NOTI0 (prevents OK+CONN and OK+LOST being sent to ESP32, which will be seen as user locations)
+#define CONFIG_BT_HM11
+// BT05 (at least the clone I have) has the bad behaviour of emitting ERROR even when not an AT message and the clones I have do not support PWRM so these are "always on".
+// #define CONFIG_BT_BT05
+
 // UART Commands are simply short location codes (or 2 char instructions), well within the allocated buffer. Must be at least 2 bytes longer than LOC_CODE_SIZE
 #define CMD_BUFF_SIZE 16
 char cmd[CMD_BUFF_SIZE];
@@ -217,7 +228,7 @@ uint8_t app_settings_sources_size = APP_SETTINGS_N_COMPONENTS;  // sizeof(app_se
 bool check_abort(bool with_progress){
     bool abort = false;
     if (cmd_pending) {
-        if ((cmd[0] == '/') & (cmd[1] == 'a')){
+        if ((cmd[0] == '.') & (cmd[1] == 'a')){
             abort = true;
             cmd_pending = false;
         }
@@ -225,12 +236,10 @@ bool check_abort(bool with_progress){
     if (start_ap_server_flag) {
         abort = true;
     }
-    if (with_progress) {
-        if (abort) {
-            uart_write_bytes(UART_NUM_0, "|\n", 2);
-        } else {
-            uart_write_bytes(UART_NUM_0, ".", 1);
-        }
+    if (abort) {
+        uart_write_bytes(UART_NUM_0, "abort!\n", 7);
+    } else if (with_progress) {
+        uart_write_bytes(UART_NUM_0, ".", 1);
     }
 
     return abort;
@@ -242,6 +251,11 @@ esp_err_t measurement_protocol(char *loc_code){
     uart_write_bytes(UART_NUM_0, loc_code, strlen(loc_code));
 
     char buff[128];
+
+    if (scd4x_mode <= 0) {
+        snprintf(buff, sizeof(buff), "Sensor missing or stopped.");
+        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+    }
 
     // Fan and wait
     snprintf(buff, sizeof(buff), ": fan (%us)", fan_dur_s);
@@ -267,7 +281,7 @@ esp_err_t measurement_protocol(char *loc_code){
 
     while (ix < max_tries){
         // announce a try
-        uart_write_bytes(UART_NUM_0, "\n>", 2);
+        uart_write_bytes(UART_NUM_0, "|\nSampling", 10);
 
         time(&now);
         record.timestamp = (uint32_t) now;
@@ -275,6 +289,7 @@ esp_err_t measurement_protocol(char *loc_code){
         ESP_LOGD(TAG, "Measurement iteration #%u", ix);
         esp_err_t err = scd4x_read_multiple(n_samples, &record.co2_min, &record.co2_mean, &record.co2_max, &record.co2_rd_pc, &record.temp);
         if (err == ESP_OK){
+            uart_write_bytes(UART_NUM_0, "|\n", 2);
             err = write_record(&record);
             // format_record copies the bytes into another struct before formatting (fine for extract from Flash) but inelegant for current case
             // size_t index = format_record((uint8_t *)(&record), buff, sizeof(buff), false);
@@ -332,17 +347,23 @@ static void uart_event_task(void *pvParameters)
                         break;
                     }
                 }
+                #ifdef CONFIG_BT_BT05
                 // If the BT05 BLE/Serial module is being used and is disconnected during a measuring operation, the text which is sent to the UART to show progress/results
                 // causes the module to respond ERROR. Trigger an abort if there is work going on (cmd_pending remains true until measurement has exited) else suppress.
                 if (strcmp(cmd, "ERROR") == 0) {
                     if (cmd_pending) {
-                        strcpy(cmd, "/a");
+                        strcpy(cmd, ".a");
                         len_rx = 2;
                         ESP_LOGI(TAG, "BT disconnect inferred - inject abort command.");
                     } else {
                         len_rx = 0;
                     }
                 }
+                #endif
+                #ifdef CONFIG_BT_HM11
+                // response to AT+SLEEP should be suppressed as it is not a user command
+                if (strcmp(cmd, "OK+SLEEP") == 0) len_rx = 0;
+                #endif
                 cmd_pending = (len_rx > 0);
                 if (cmd_pending) ESP_LOGD(TAG, "[UART DATA]: %s", cmd);
             }
@@ -350,6 +371,18 @@ static void uart_event_task(void *pvParameters)
         }
     }
     vTaskDelete(NULL);  // ?????? was in espressif example, but we never get here !!
+}
+
+void go_to_sleep(){
+    #ifndef CONFIG_BT_HM11
+    // do not sent msg to UART as it may wake an already-sleeping HM-11
+    uart_write_bytes(UART_NUM_0, "->sleep\n", 8);
+    #endif
+    scd4x_standby();
+    end_ap_server();  // AP tear-down required to keep sleep current low
+    app_logger_store();
+    vTaskDelay(2);  // allow any log messages to propagate to ringbuf
+    esp_deep_sleep_start();
 }
 
 void app_main(void)
@@ -404,7 +437,17 @@ void app_main(void)
     if (err == ESP_OK) err = uart_param_config(UART_NUM_0, &uart_config);
     uart_initialised = (err == ESP_OK);
     if (uart_initialised){
-        strcpy(cmd, "Ready!\n");
+        #ifdef CONFIG_BT_HM11
+        // the POR or wake sequence will send chaacters to UART which will wake the HM-11, but we want it to remain asleep until connected-to.
+        // If a POR occurs while connected then we just get AT+SLEEP sent over BLE, but HM-11 will sleep once we disconnect so all good!
+        // if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED)
+        // observed that on POR the HM-11 did not appear to end up asleep. Just pre-pending \n to AT+SLEEP did not work. Problem not seen with interrupt wake but lets do always
+        uart_write_bytes(UART_NUM_0, "\n", 1);
+        vTaskDelay(50 / portTICK_PERIOD_MS);
+        strcpy(cmd, "AT+SLEEP");
+        #else
+        strcpy(cmd, "Ready!\n");  // direct UART connection
+        #endif
         uart_write_bytes(UART_NUM_0, cmd, strlen(cmd));
         //Create a task to handler UART event from ISR
         xTaskCreate(uart_event_task, "uart_event_task", 3072, NULL, 12, NULL);
@@ -441,10 +484,7 @@ void app_main(void)
             bool battery_low = ((int)(v_in * 1000) < CONFIG_CORE_VIN_MINIMUM_MV);
             if (battery_low & (v_in > 0.0)) {  // extra guard to avoid shutdown under error conditions.
                 ESP_LOGW(TAG, "Low battery => entering sleep without timer wakeup.");
-                scd4x_standby();
-                app_logger_store();
-                vTaskDelay(2);  // allow any log messages to propagate to ringbuf
-                esp_deep_sleep_start();
+                go_to_sleep();
             }
             app_logger_store();
             do_selfcheck = false;
@@ -466,11 +506,7 @@ void app_main(void)
                     ESP_LOGI(TAG, "Webserver inactivity/quit (%c).", reason);
                     if (ap_last_event_code == 'S') {
                         ESP_LOGI(TAG, "User action => entering sleep without timer wakeup.");
-                        scd4x_standby();
-                        end_ap_server();  // AP tear-down required to keep sleep current low
-                        app_logger_store();
-                        vTaskDelay(2);  // allow any log messages to propagate to ringbuf
-                        esp_deep_sleep_start();
+                        go_to_sleep();
                     }
                     break;
                 }
@@ -479,6 +515,10 @@ void app_main(void)
             }
             end_ap_server();  // resets ap_last_event_code to N
             if (uart_initialised) uart_flush_input(UART_NUM_0);
+            if (cmd_pending) {
+                ESP_LOGI(TAG, "Cleared pending command sent during AP/WS activity.");
+                cmd_pending = false;  // loose commands send during AP/WS mode
+            }
         }
         start_ap_server_flag = false;
         gpio_set_level(GPIO_ACTIVE_LED, 0);
@@ -486,35 +526,40 @@ void app_main(void)
         // check the stashed command from the event queue UART listener
         if (cmd_pending){
             ESP_LOGD(TAG, "Process cmd: %s", cmd);
-            // special commands start with '/' + 's' to put device to sleep, 'c' for forced recalibration. There is also /a for abort of some actions, but this is handled differently.
-            if (cmd[0] == '/') {
+            // special commands start with '.' + 's' to put device to sleep, 'c' for forced recalibration, 'w' to start the AP/web.
+            // There is also .a for abort of some actions, but this is handled elsewhere (callback).
+            if (cmd[0] == '.') {
+                char buff[64];
                 if (cmd[1] == 's'){
                     ESP_LOGI(TAG, "Received 'sleep' command.");
-                    app_logger_store();
-                    vTaskDelay(2);
-                    esp_deep_sleep_start();
+                    uart_write_bytes(UART_NUM_0, "->sleep\n", 8);
+                    go_to_sleep();
                 } else if (cmd[1] == 'c') {
                     ESP_LOGI(TAG, "Received forced re-cal command.");
-                    char buff[64];
                     snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s);
                     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                     int32_t corr;
                     err = scd4x_perform_frc(&corr);
                     if (err == ESP_OK) {
-                            snprintf(buff, sizeof(buff), "Correction = %lippm.", corr);
+                        snprintf(buff, sizeof(buff), "\nCorrection = %lippm.\n", corr);
                         ESP_LOGI(TAG, "%s", buff);
                     } else {
-                        snprintf(buff, sizeof(buff), "Forced re-calibration failed: %s.\n", esp_err_to_name(err));
+                        snprintf(buff, sizeof(buff), "\nForced re-calibration failed: %s.\n", esp_err_to_name(err));
                         ESP_LOGE(TAG, "%s", buff);
                     }
                     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                } else if (cmd[1] == 'w') {
+                    start_ap_server_flag = true;
+                    snprintf(buff, sizeof(buff), "Started WiFi AP'.\n");
+                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                } else if (cmd[1] == 'a') {
+                    // ignore abort commands when there is nothing to abort
                 } else {
-                    char buff[32];
                     snprintf(buff, sizeof(buff), "Unknown command '%c'.\n", cmd[1]);
                     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
 
                 }
-            } else {                
+            } else {
                 measurement_protocol(cmd);
             }
             

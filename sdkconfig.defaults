@@ -46,6 +46,9 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 CONFIG_CORE_RH_MONITOR=n
 # CONFIG_CORE_SELFCHECK_MODULO is ignored
 
+# no EEPROM
+CONFIG_APP_LOG_EEPROM=n
+
 # These prevent the LOG messages appearing on UART0 but it is still possible to flash using UART method via the CDC Serial port provided by the USB port (and to JTAG via it)
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
