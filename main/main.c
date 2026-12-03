@@ -569,6 +569,7 @@ void app_main(void)
             cmd_pending = false;
         }
 
+        // TODO make activity led flash to indicate loop running. One 200ms flash every ~5s using
         vTaskDelay(200 / portTICK_PERIOD_MS);
 
     }

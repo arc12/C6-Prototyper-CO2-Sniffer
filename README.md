@@ -21,6 +21,9 @@ Since the logging framework intended for cyclic/automated running has been co-op
 - battery voltage self-checking is performed each cycle ("modulo" KConfig is irrelevant).
 - "live" readings from the web-server interface do not apply the measurement protocol, simply taking a single reading from the SCD4x.
 
+## BLE Support
+Is via HM-11. See source code for its firmware configuration.
+
 ## Battery Life
 SCD4x in continuous operation in "high precision" mode (5s reading) requires 15mA (mean).  
 Fan needs ~100mA intermittant.
@@ -40,7 +43,7 @@ Mean 109mA; baseline ESP32 97mA
 
 **Put to sleep**  
 Sleep command over BT puts ESP32 to sleep (and SCD4x to standby) but leaves HM-11 active: mean 9.5mA.
-Disconnect BT then => mean 323uA.
+Disconnect BT then => mean 323uA. (AT+ADVI5)
 
 **Sampling - Full Cycle**  
 See "PPK2 Sampling.png". Starts off with HM-11 asleep - two lone advertising peaks followed by a series of close peaks arising from the connection being established then step up in current once the HM-11 is "up".
