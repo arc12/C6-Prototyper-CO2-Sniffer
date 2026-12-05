@@ -245,6 +245,21 @@ bool check_abort(bool with_progress){
     return abort;
 }
 
+esp_err_t fan_inducation(bool with_progress) {
+    esp_err_t err = ESP_OK;
+    gpio_set_level(CONFIG_FAN_GPIO, 1);
+    for (uint16_t i=0; i<fan_dur_s; i++){
+        if (check_abort(with_progress)) {
+            ESP_LOGI(TAG, "Abort request handled during induction period.");
+            err = ESP_ERR_NOT_FINISHED;
+            break;
+        }
+        vTaskDelay(1000 / portTICK_PERIOD_MS);
+    }
+    gpio_set_level(CONFIG_FAN_GPIO, 0);
+    return err;
+}
+
 esp_err_t measurement_protocol(char *loc_code){
     loc_code[LOC_CODE_SIZE - 1] = 0;  // forced truncation if required
 
@@ -258,12 +273,11 @@ esp_err_t measurement_protocol(char *loc_code){
     }
 
     // Fan and wait
-    snprintf(buff, sizeof(buff), ": fan (%us)", fan_dur_s);
+    snprintf(buff, sizeof(buff), ":\n> fan (%us)", fan_dur_s);
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
-    gpio_set_level(CONFIG_FAN_GPIO, 1);
-    vTaskDelay(1000 * fan_dur_s / portTICK_PERIOD_MS);
-    gpio_set_level(CONFIG_FAN_GPIO, 0);
-    snprintf(buff, sizeof(buff), "; wait (%us)", wait_dur_s);
+    esp_err_t err = fan_inducation(true);
+    if (err != ESP_OK) return err;
+    snprintf(buff, sizeof(buff), "|\n> wait (%us)", wait_dur_s);
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
     for (uint16_t i=0; i<wait_dur_s; i++){
         if (check_abort(true)) {
@@ -279,9 +293,9 @@ esp_err_t measurement_protocol(char *loc_code){
 
     uint8_t ix = 1;
 
-    while (ix < max_tries){
+    while (ix <= max_tries){
         // announce a try
-        uart_write_bytes(UART_NUM_0, "|\nSampling", 10);
+        uart_write_bytes(UART_NUM_0, "|\n> sampling", 10);
 
         time(&now);
         record.timestamp = (uint32_t) now;
@@ -397,6 +411,9 @@ void app_main(void)
 
     core_ao_init();  // always on
 
+    // early signal that the device has started. this is intended to provide feedback to a button push. otherwise there is quite some delay until the AP/WS check below
+    gpio_set_level(GPIO_ACTIVE_LED, 1);
+
     // gpio_set_direction(CONFIG_FAN_GPIO, GPIO_MODE_OUTPUT);  // doesn't work
     gpio_config_t io_conf = {
         .intr_type = GPIO_INTR_DISABLE,
@@ -471,8 +488,8 @@ void app_main(void)
     start_ap_server_flag |= (now < 1750594779);
     bool do_selfcheck = true;
 
-    while (true){
-        
+    uint32_t loop_cnt = 0;
+    while (true){        
         // self-check Vin
         #if defined CONFIG_CORE_VIN_MONITOR
         if (do_selfcheck){  // on first run and after each measurement
@@ -536,21 +553,25 @@ void app_main(void)
                     go_to_sleep();
                 } else if (cmd[1] == 'c') {
                     ESP_LOGI(TAG, "Received forced re-cal command.");
-                    snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s);
-                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
-                    int32_t corr;
-                    err = scd4x_perform_frc(&corr);
-                    if (err == ESP_OK) {
-                        snprintf(buff, sizeof(buff), "\nCorrection = %lippm.\n", corr);
-                        ESP_LOGI(TAG, "%s", buff);
-                    } else {
-                        snprintf(buff, sizeof(buff), "\nForced re-calibration failed: %s.\n", esp_err_to_name(err));
-                        ESP_LOGE(TAG, "%s", buff);
+                    snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s + fan_dur_s);
+                    if (fan_inducation(true) == ESP_OK) {
+                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
+                        int32_t corr;
+                        err = scd4x_perform_frc(&corr);
+                        if (err == ESP_OK) {
+                            snprintf(buff, sizeof(buff), "\nCorrection = %lippm.\n", corr);
+                            ESP_LOGI(TAG, "%s", buff);
+                            time(&now);
+                            write_syslog_i32(now, SYSLOG_RTYPE_APP_A, corr);
+                        } else {
+                            snprintf(buff, sizeof(buff), "\nForced re-calibration failed: %s.\n", esp_err_to_name(err));
+                            ESP_LOGE(TAG, "%s", buff);
+                        }
+                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                     }
-                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                 } else if (cmd[1] == 'w') {
                     start_ap_server_flag = true;
-                    snprintf(buff, sizeof(buff), "Started WiFi AP'.\n");
+                    snprintf(buff, sizeof(buff), "Started WiFi AP.\n");
                     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                 } else if (cmd[1] == 'a') {
                     // ignore abort commands when there is nothing to abort
@@ -569,8 +590,16 @@ void app_main(void)
             cmd_pending = false;
         }
 
-        // TODO make activity led flash to indicate loop running. One 200ms flash every ~5s using
-        vTaskDelay(200 / portTICK_PERIOD_MS);
+        // make activity led flash to indicate loop running. One 100ms flash every ~5s during inactivity
+        if (loop_cnt % 25 == 0) {
+            gpio_set_level(GPIO_ACTIVE_LED, 1);
+            vTaskDelay(100 / portTICK_PERIOD_MS);
+            gpio_set_level(GPIO_ACTIVE_LED, 0);
+        } else {
+            vTaskDelay(200 / portTICK_PERIOD_MS);
+        }
+
+        loop_cnt++;
 
     }
 
