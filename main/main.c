@@ -85,7 +85,7 @@ size_t format_record_structured(data_unit_t structured_record, char* formatted, 
     int16_to_string_guarded(s_co2_min, 8, structured_record.co2_min, "%u", missing_val);
     float_to_string_guarded(s_co2_mean, 8, structured_record.co2_mean, "%.1f", missing_val);
     int16_to_string_guarded(s_co2_max, 8, structured_record.co2_max, "%u", missing_val);
-    float_to_string_guarded(s_co2_rd_pc, 8, structured_record.co2_rd_pc, "%.1f", missing_val);
+    float_to_string_guarded(s_co2_rd_pc, 8, structured_record.co2_rd_pc, "%.2f", missing_val);
     float_to_string_guarded(s_temp, 8, structured_record.temp, "%.3f", missing_val);
     
     if (as_csv){
@@ -277,7 +277,7 @@ esp_err_t measurement_protocol(char *loc_code){
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
     esp_err_t err = fan_inducation(true);
     if (err != ESP_OK) return err;
-    snprintf(buff, sizeof(buff), "|\n> wait (%us)", wait_dur_s);
+    snprintf(buff, sizeof(buff), "|\n> wait (%us)", wait_dur_s);  // mark end of fan and start of wait
     uart_write_bytes(UART_NUM_0, buff, strlen(buff));
     for (uint16_t i=0; i<wait_dur_s; i++){
         if (check_abort(true)) {
@@ -286,6 +286,7 @@ esp_err_t measurement_protocol(char *loc_code){
         }
         vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
+    uart_write_bytes(UART_NUM_0, "|\n", 2);  // mark end of wait
 
     time_t now;
     data_unit_t record;
@@ -295,7 +296,7 @@ esp_err_t measurement_protocol(char *loc_code){
 
     while (ix <= max_tries){
         // announce a try
-        uart_write_bytes(UART_NUM_0, "|\n> sampling", 10);
+        uart_write_bytes(UART_NUM_0, "> sampling", 10);
 
         time(&now);
         record.timestamp = (uint32_t) now;
@@ -554,8 +555,8 @@ void app_main(void)
                 } else if (cmd[1] == 'c') {
                     ESP_LOGI(TAG, "Received forced re-cal command.");
                     snprintf(buff, sizeof(buff), "Forced re-calibration - takes at least %us.", cal_warmup_s + fan_dur_s);
+                    uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                     if (fan_inducation(true) == ESP_OK) {
-                        uart_write_bytes(UART_NUM_0, buff, strlen(buff));
                         int32_t corr;
                         err = scd4x_perform_frc(&corr);
                         if (err == ESP_OK) {

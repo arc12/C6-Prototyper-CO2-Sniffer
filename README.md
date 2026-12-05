@@ -4,16 +4,23 @@ A mobile/hand-held device based on the same logging framework as other "C6 Proto
 The SCD4x CO2 sensor is intended to be within the end region of a long hollow "wand" of overflow/waste pipe with a small fan to draw in air.
 
 The measurement protocol consists of:
-- fan runs (setting FAN_DUR)
+- fan runs (setting FAN_DUR) to draw air into the sampling tube
 - wait for CO2 to diffuse into the sensor (setting WAIT_DUR)
-- a measurement comprising a number of samples (setting N_SAMPLES)
+- a measurement comprising a number of samples (setting N_SAMPLES) taken at 5s intervals
   - if the relative deviation (sd/mean) of the samples is below threshold (setting RD_THR) then return to waiting
   - else repeat the measurement process until either the threshold is met or the maximum number of attempts is reached (setting MAX_TRIES)
 
 The SCD4x is run in continuous mode with a 5s interval and the logger simply waits for it to indicate data is ready before requesting the reading. This means that the first sample will actually be of the CO2 level slightly sooner than WAIT_DUR after the fan turns off.
 
+### Concerning the Settings
+The relative deviation threshold concept was used to attempt to assess how far the ambient CO2 has translated to a measurement change, with a presumption that a relative error is acceptable. This does, however, come with some issues/caveats.
+
+Take care to consider the inter-relation between N_SAMPLES and RD_THR and the effect of sensor variations. For an equilibrated sensor, a sequence of SCD4x readings at 5s intervals are generally quite close but the readings wander over a period of e.g. 5-10 minutes to typically give about +/-20ppm for a SCD41. A larger number of samples will increase the contribution of sensor wander; generally keep the duration of N_SAMPLES less than 1 minute. Sensor wander also becomes a large contributor to relative deviation at low CO2 concentrations (e.g. towards ambient atmosphere).
+
+For N_SAMPLES=5, even well-equilibrated cases can give a RD of close to 1% for some sampling events in ambient atmospheric air. Granted, only 5 samples gives rise to a rather shakey statistic!
+
 ## Calibration
-This uses the "forced calibration" model of the SCD4x. The device should be in clean outside air. The calibration process asserts the reference CO2 ppm as in the SCD4x settings.
+This uses the "forced calibration" model of the SCD4x. The device should be in clean outside air and given plenty of time to equilibrate CO2 levels (NB the temp offset does not affect the accuracy of the CO2 readings, so I suppose the actual temp does not also). The calibration process asserts the reference CO2 ppm as in the SCD4x settings.
 
 ## Oddities
 Since the logging framework intended for cyclic/automated running has been co-opted, there are some irrelevant left-overs:  
